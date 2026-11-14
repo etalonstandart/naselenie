@@ -1,0 +1,19 @@
+
+{
+  "id": "./",
+  "name": "Население",
+  "short_name": "Население",
+  "description": "Приложение для фотоотчетов Население",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f4f6f9",
+  "theme_color": "#2b7a4b",
+  "icons": [
+    {
+      "src": "./icon.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    }
+  ]
+}
