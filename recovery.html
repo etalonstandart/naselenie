@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#2b7a4b">
+<title>Восстановление архивов — Население</title>
+<style>
+*{box-sizing:border-box}body{margin:0;padding:max(16px,env(safe-area-inset-top)) 14px max(24px,env(safe-area-inset-bottom));font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:#f4f6f9;color:#1e293b}.wrap{max-width:620px;margin:auto}.card{background:#fff;border-radius:18px;padding:20px 16px;margin-bottom:14px;box-shadow:0 4px 14px #00000008}h1{font-size:1.35rem;text-align:center;color:#1e4620;margin:0 0 12px}p{line-height:1.45;color:#475569;font-size:.92rem}.notice{background:#fff7ed;border:1px solid #fed7aa;color:#9a3412;border-radius:12px;padding:12px;font-size:.88rem;line-height:1.4}.status{padding:12px;background:#f1f5f9;border-radius:10px;font-size:.9rem;overflow-wrap:anywhere}.list{display:flex;flex-direction:column;gap:9px;margin-top:12px}.item{border:1px solid #dbe3eb;background:#f8fafc;border-radius:12px;padding:12px;display:flex;gap:10px;align-items:flex-start}.item input{width:20px;height:20px;margin-top:2px;flex-shrink:0;accent-color:#2b7a4b}.name{font-weight:600;overflow-wrap:anywhere}.meta{font-size:.78rem;color:#64748b;margin-top:5px}button{width:100%;border:0;border-radius:12px;padding:14px 16px;font-size:1rem;font-weight:600;background:#2b7a4b;color:white;margin-top:10px}button.secondary{background:#e2e8f0;color:#334155}button:disabled{opacity:.5}footer{text-align:center;color:#94a3b8;font-size:.75rem;padding:10px}
+</style>
+</head>
+<body><main class="wrap">
+<section class="card">
+<h1>Восстановление сохранённых архивов</h1>
+<p>Страница предназначена для чтения архивов из локальной базы приложения «Население» на этом устройстве.</p>
+<div class="notice"><b>Важно:</b> страница не удаляет, не изменяет и не перезаписывает записи. Не закрывайте старое приложение и не очищайте данные браузера, пока не сохраните нужные ZIP-файлы.</div>
+</section>
+<section class="card">
+<div id="status" class="status">Подключение к локальной базе данных…</div>
+<div id="archives" class="list"></div>
+<button id="reload" class="secondary" type="button">Повторно проверить базу</button>
+<button id="exportSelected" type="button" disabled>Скачать выбранные ZIP</button>
+<button id="shareSelected" type="button" disabled>Поделиться выбранными архивами</button>
+</section>
+<footer>Etalon Standard · Инструмент восстановления · Только чтение</footer>
+</main>
+<script>
+(() => {
+  'use strict';
+  const DB_NAME = 'EtalonPWA_DB';
+  const STORE = 'archives';
+  const status = document.getElementById('status');
+  const list = document.getElementById('archives');
+  const exportBtn = document.getElementById('exportSelected');
+  const shareBtn = document.getElementById('shareSelected');
+  let records = [];
+
+  function setStatus(message) { status.textContent = message; }
+  function formatDate(value) {
+    if (!value) return 'Дата не указана';
+    const d = new Date(value);
+    return Number.isNaN(d.getTime()) ? String(value) : d.toLocaleString('ru-RU');
+  }
+  function selectedRecords() {
+    const keys = new Set([...list.querySelectorAll('input:checked')].map(el => el.value));
+    return records.filter(r => keys.has(String(r.name)));
+  }
+  function updateButtons() {
+    const count = selectedRecords().length;
+    exportBtn.disabled = shareBtn.disabled = count === 0;
+    exportBtn.textContent = count ? 'Скачать выбранные ZIP (' + count + ')' : 'Скачать выбранные ZIP';
+    shareBtn.textContent = count ? 'Поделиться выбранными архивами (' + count + ')' : 'Поделиться выбранными архивами';
+  }
+  function render() {
+    list.replaceChildren();
+    if (!records.length) {
+      const empty = document.createElement('p');
+      empty.textContent = 'В базе «archives» архивы не найдены. Это не означает, что данные удалены: возможно, страница открыта в другом браузерном профиле или контексте.';
+      list.appendChild(empty);
+      updateButtons();
+      return;
+    }
+    records.forEach(record => {
+      const row = document.createElement('label');
+      row.className = 'item';
+      const check = document.createElement('input');
+      check.type = 'checkbox';
+      check.value = String(record.name || '');
+      const info = document.createElement('div');
+      const name = document.createElement('div');
+      name.className = 'name';
+      name.textContent = record.name || '(архив без имени)';
+      const meta = document.createElement('div');
+      meta.className = 'meta';
+      meta.textContent = formatDate(record.date) + (record.reportId ? ' · ID: ' + record.reportId : '') + (record.base64 ? ' · ZIP содержимое присутствует' : ' · ZIP-данные отсутствуют');
+      info.append(name, meta);
+      row.append(check, info);
+      list.appendChild(row);
+      check.addEventListener('change', updateButtons);
+    });
+    updateButtons();
+  }
+  function openDb() {
+    return new Promise((resolve, reject) => {
+      // Версию не задаём: это открывает текущую версию БД без запроса миграции.
+      const req = indexedDB.open(DB_NAME);
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error('Не удалось открыть IndexedDB'));
+      req.onblocked = () => reject(new Error('База заблокирована другим окном приложения. Закройте другие вкладки PWA и повторите.'));
+    });
+  }
+  async function load() {
+    setStatus('Чтение архива из IndexedDB…');
+    list.replaceChildren();
+    exportBtn.disabled = shareBtn.disabled = true;
+    let db;
+    try {
+      db = await openDb();
+      if (!db.objectStoreNames.contains(STORE)) {
+        setStatus('База открылась, но хранилище «archives» в ней не найдено. Данные не изменялись.');
+        db.close();
+        return;
+      }
+      records = await new Promise((resolve, reject) => {
+        const tx = db.transaction(STORE, 'readonly');
+        const req = tx.objectStore(STORE).getAll();
+        req.onsuccess = () => resolve(req.result || []);
+        req.onerror = () => reject(req.error || new Error('Ошибка чтения записей'));
+        tx.onerror = () => reject(tx.error || new Error('Ошибка readonly-транзакции'));
+        tx.onabort = () => reject(tx.error || new Error('Чтение прервано'));
+      });
+      records.sort((a,b) => new Date(b.date || 0) - new Date(a.date || 0));
+      setStatus('Чтение завершено. Найдено записей: ' + records.length + '. База открыта только для чтения.');
+      render();
+    } catch (e) {
+      setStatus('Не удалось прочитать локальную базу: ' + (e && e.message ? e.message : String(e)) + ' Откройте страницу в том же браузере и профиле, где установлено PWA «Население».');
+    } finally {
+      if (db) db.close();
+    }
+  }
+  function base64ToBlob(base64) {
+    const clean = String(base64).replace(/^data:[^,]*,/, '');
+    const binary = atob(clean);
+    const chunks = [];
+    for (let i=0;i<binary.length;i+=0x8000) {
+      const slice = binary.slice(i, i+0x8000);
+      const bytes = new Uint8Array(slice.length);
+      for (let j=0;j<slice.length;j++) bytes[j] = slice.charCodeAt(j);
+      chunks.push(bytes);
+    }
+    return new Blob(chunks, {type:'application/zip'});
+  }
+  function download(record) {
+    if (!record.base64) throw new Error('В архиве ' + record.name + ' нет поля base64');
+    const url = URL.createObjectURL(base64ToBlob(record.base64));
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = record.name || 'report.zip';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  }
+  exportBtn.addEventListener('click', () => {
+    const chosen = selectedRecords();
+    if (!chosen.length) return;
+    let failed = [];
+    chosen.forEach(record => { try { download(record); } catch(e) { failed.push(e.message); } });
+    setStatus('Запрошено скачивание архивов: ' + (chosen.length - failed.length) + '. ' + (failed.length ? 'Ошибки: ' + failed.join('; ') : 'Проверьте папку «Загрузки» или диалог браузера.'));
+  });
+  shareBtn.addEventListener('click', async () => {
+    const chosen = selectedRecords();
+    try {
+      const files = chosen.map(record => {
+        if (!record.base64) throw new Error('Нет ZIP-данных у ' + record.name);
+        return new File([base64ToBlob(record.base64)], record.name || 'report.zip', {type:'application/zip'});
+      });
+      if (navigator.share && (!navigator.canShare || navigator.canShare({files}))) {
+        await navigator.share({files, title:'Архивы фотоотчётов', text:'Сохранённые архивы фотоотчётов'});
+        setStatus('Окно отправки открыто. Выберите приложение или получателя.');
+      } else {
+        files.forEach(file => download({name:file.name, base64: records.find(r=>r.name===file.name).base64}));
+        setStatus('Общий доступ к файлам не поддерживается браузером. Архивы отправлены в загрузки.');
+      }
+    } catch(e) {
+      if (e && e.name === 'AbortError') setStatus('Отправка отменена пользователем.');
+      else setStatus('Ошибка экспорта/отправки: ' + (e && e.message ? e.message : String(e)));
+    }
+  });
+  document.getElementById('reload').addEventListener('click', load);
+  load();
+})();
+</script>
+</body></html>
