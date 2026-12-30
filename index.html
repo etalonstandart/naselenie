@@ -3952,17 +3952,26 @@
   });
 
   // Recovery uses its own IndexedDB connection. It never closes or alters the main app's db handle.
+  // Recovery opens a fresh handle without requesting a version upgrade.
+  // This avoids touching the app schema and avoids aborting an upgrade transaction on iOS.
   function openRecoveryDatabase() {
     return new Promise((resolve, reject) => {
       let request;
-      try { request = indexedDB.open(DB_NAME, DB_VERSION); }
+      try { request = indexedDB.open(DB_NAME); }
       catch (error) { reject(error); return; }
-      request.onupgradeneeded = () => {
-        // Recovery must not perform schema migrations. Existing database should already be at DB_VERSION.
-        try { request.transaction.abort(); } catch (_) {}
+      request.onupgradeneeded = event => {
+        // If the DB does not exist, abort creation: recovery must never create an empty replacement.
+        if (event.oldVersion === 0) {
+          try { request.transaction.abort(); } catch (_) {}
+        }
       };
       request.onsuccess = () => {
         const recoveryDb = request.result;
+        if (!recoveryDb.objectStoreNames.contains('archives')) {
+          try { recoveryDb.close(); } catch (_) {}
+          reject(new Error('В существующей базе нет хранилища archives. Новая база не создавалась.'));
+          return;
+        }
         recoveryDb.onversionchange = () => { try { recoveryDb.close(); } catch (_) {} };
         resolve(recoveryDb);
       };
@@ -3971,15 +3980,7 @@
     });
   }
 
-  function isClosingConnectionError(error) {
-    const message = String(error && error.message || error || '').toLowerCase();
-    return message.includes('connection is closing') ||
-      message.includes('database connection is closing') ||
-      message.includes('invalidstateerror') ||
-      message.includes('database is not open');
-  }
-
-  async function withRecoveryDatabase(operation, attempts = 3) {
+  async function withRecoveryDatabase(operation, attempts = 5) {
     let lastError;
     for (let attempt = 1; attempt <= attempts; attempt++) {
       let recoveryDb = null;
@@ -3988,8 +3989,9 @@
         return await operation(recoveryDb);
       } catch (error) {
         lastError = error;
-        if (attempt >= attempts || !isClosingConnectionError(error)) throw error;
-        await new Promise(resolve => setTimeout(resolve, 250 * attempt));
+        if (attempt >= attempts) throw error;
+        // Safari/WebKit may temporarily fail the IndexedDB server. Reopen cleanly and retry.
+        await new Promise(resolve => setTimeout(resolve, 400 * attempt));
       } finally {
         if (recoveryDb) { try { recoveryDb.close(); } catch (_) {} }
       }
