@@ -4,7 +4,7 @@
 // Отдельный кэш приложения «Население»
 // При изменении версии браузер обновит файлы приложения.
 const CACHE_PREFIX = 'naselenie-pwa-';
-const CACHE_NAME = CACHE_PREFIX + 'v1-20261230-recovery-idb-safeopen';
+const CACHE_NAME = CACHE_PREFIX + 'v1-20261230-recovery-target16226111022';
 
 // Файлы приложения, сохраняемые на телефоне
 const APP_SHELL = [
