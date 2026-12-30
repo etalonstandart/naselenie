@@ -288,6 +288,7 @@
       <input id="recoverySearch" type="search" placeholder="Поиск по названию / ID отчёта" style="width:100%;padding:12px;border:1px solid #cbd5e1;border-radius:12px;font-size:0.95rem;margin-bottom:12px;">
       <div id="recoveryList" class="archive-list"></div>
       <button id="recoveryMoreBtn" class="secondary" style="margin-top:12px;display:none;">Показать ещё</button>
+      <button id="recoveryTargetSearchBtn" class="secondary" style="margin-top:12px;">🔎 Найти отчёты № 16226111022 отдельно</button>
       <button id="recoveryReloadBtn" class="secondary" style="margin-top:12px;">Повторно прочитать базу</button>
       <button id="backFromRecoveryBtn" class="action-btn-outline" style="margin-top:12px;">Назад к форме</button>
     </div>
@@ -3941,6 +3942,7 @@
     formScreen.classList.remove('hidden');
     setTimeout(scrollToTop, 50);
   });
+  document.getElementById('recoveryTargetSearchBtn').addEventListener('click', searchRecoveryTargetReports);
   document.getElementById('recoveryReloadBtn').addEventListener('click', loadRecoveryIndex);
   recoveryMoreBtn.addEventListener('click', () => {
     recoveryVisibleCount += RECOVERY_PAGE_SIZE;
@@ -4026,6 +4028,55 @@
         tx.oncomplete = () => resolve(rows);
       } catch (error) { reject(error); }
     });
+  }
+
+  async function searchRecoveryTargetReports() {
+    const target = '16226111022';
+    recoveryStatus.textContent = 'Ищу отчёты с номером ' + target + ' напрямую в локальной базе. ZIP-архивы не загружаются, записи не изменяются…';
+    recoveryList.replaceChildren();
+    recoveryMoreBtn.style.display = 'none';
+    try {
+      const matches = await withRecoveryDatabase(recoveryDb => new Promise((resolve, reject) => {
+        const rows = [];
+        let tx;
+        try {
+          tx = recoveryDb.transaction('archives', 'readonly');
+          const req = tx.objectStore('archives').openCursor();
+          req.onsuccess = event => {
+            const cursor = event.target.result;
+            if (!cursor) return;
+            const value = cursor.value || {};
+            const name = String(value.name || cursor.key || '');
+            const reportId = String(value.reportId || '');
+            const text = String(value.text || '');
+            if (name.includes(target) || reportId.includes(target) || text.includes(target)) {
+              rows.push({
+                name: String(value.name || cursor.key || 'Архив без имени'),
+                date: value.date || '',
+                reportId: value.reportId || '',
+                hasZip: Boolean(value.base64),
+                key: cursor.key
+              });
+            }
+            cursor.continue();
+          };
+          req.onerror = () => reject(req.error || new Error('Ошибка курсора при поиске номера'));
+          tx.onerror = () => reject(tx.error || new Error('Ошибка транзакции поиска'));
+          tx.onabort = () => reject(tx.error || new Error('Поиск прерван'));
+          tx.oncomplete = () => resolve(rows);
+        } catch (error) { reject(error); }
+      }), 5);
+      matches.sort((a,b) => new Date(b.date || 0) - new Date(a.date || 0));
+      recoveryRecords = matches;
+      recoveryVisibleCount = Math.max(RECOVERY_PAGE_SIZE, matches.length);
+      recoverySearch.value = target;
+      renderRecoveryList();
+      recoveryStatus.textContent = matches.length
+        ? 'Найдено совпадений по номеру ' + target + ': ' + matches.length + '. ZIP можно извлечь отдельно у каждого отчёта.'
+        : 'Отчёты с номером ' + target + ' не найдены в доступных полях архива. Данные не изменялись.';
+    } catch (error) {
+      recoveryStatus.textContent = 'Не удалось выполнить точечный поиск: ' + (error && error.message ? error.message : String(error)) + '. Поиск не изменяет базу и не затрагивает основной экран архивов.';
+    }
   }
 
   async function loadRecoveryIndex() {
