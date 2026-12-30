@@ -221,6 +221,8 @@
       <div style="padding: 12px; font-size: 0.8rem; color: #94a3b8; text-align: center; margin-top: 8px;">
         Всего: <strong id="totalReportsCount" style="color: #1e293b;">0</strong> · Не отправлено: <strong id="unsentReportsCount" style="color: #d97706;">0</strong>
       </div>
+      <button id="openRecoveryBtn" class="action-btn-outline" style="margin-top: 12px; border-color: #2b7a4b; color: #2b7a4b;">🛟 Восстановление сохранённых отчётов</button>
+      <div style="font-size:0.75rem;color:#64748b;text-align:center;margin-top:6px;">Резервный просмотр и экспорт ZIP из локальной базы приложения</div>
     </div>
   </div>
 
@@ -273,6 +275,21 @@
     <div class="card">
       <h2 style="font-size: 1rem;">▶ История операций</h2>
       <div id="inventoryHistoryContainer" style="font-size: 0.85rem;"></div>
+    </div>
+  </div>
+
+  <div id="recoveryScreen" class="hidden">
+    <div class="card">
+      <h2>▶ Восстановление сохранённых отчётов</h2>
+      <div style="font-size:0.88rem;line-height:1.45;color:#475569;margin-bottom:12px;">
+        Резервный режим читает локальную базу этого PWA напрямую. Он не удаляет и не изменяет архивы. Список загружается отдельно от ZIP-содержимого, небольшими порциями, чтобы большое количество отчётов не блокировало экран.
+      </div>
+      <div id="recoveryStatus" style="background:#f1f5f9;border-radius:10px;padding:12px;font-size:0.9rem;line-height:1.4;margin-bottom:12px;">Подготовка чтения базы…</div>
+      <input id="recoverySearch" type="search" placeholder="Поиск по названию / ID отчёта" style="width:100%;padding:12px;border:1px solid #cbd5e1;border-radius:12px;font-size:0.95rem;margin-bottom:12px;">
+      <div id="recoveryList" class="archive-list"></div>
+      <button id="recoveryMoreBtn" class="secondary" style="margin-top:12px;display:none;">Показать ещё</button>
+      <button id="recoveryReloadBtn" class="secondary" style="margin-top:12px;">Повторно прочитать базу</button>
+      <button id="backFromRecoveryBtn" class="action-btn-outline" style="margin-top:12px;">Назад к форме</button>
     </div>
   </div>
 
@@ -3903,6 +3920,143 @@
   document.getElementById('returnMaterialsBtn').addEventListener('click', () => openMaterialsInputModal('return'));
 
   document.getElementById('openArchivesBtn').addEventListener('click', () => { formScreen.classList.add('hidden'); archiveScreen.classList.remove('hidden'); loadArchives(); setTimeout(scrollToTop, 50); });
+  const recoveryScreen = document.getElementById('recoveryScreen');
+  const recoveryStatus = document.getElementById('recoveryStatus');
+  const recoveryList = document.getElementById('recoveryList');
+  const recoverySearch = document.getElementById('recoverySearch');
+  const recoveryMoreBtn = document.getElementById('recoveryMoreBtn');
+  let recoveryRecords = [];
+  let recoveryVisibleCount = 40;
+  const RECOVERY_PAGE_SIZE = 40;
+
+  document.getElementById('openRecoveryBtn').addEventListener('click', () => {
+    formScreen.classList.add('hidden');
+    recoveryScreen.classList.remove('hidden');
+    recoverySearch.value = '';
+    loadRecoveryIndex();
+    setTimeout(scrollToTop, 50);
+  });
+  document.getElementById('backFromRecoveryBtn').addEventListener('click', () => {
+    recoveryScreen.classList.add('hidden');
+    formScreen.classList.remove('hidden');
+    setTimeout(scrollToTop, 50);
+  });
+  document.getElementById('recoveryReloadBtn').addEventListener('click', loadRecoveryIndex);
+  recoveryMoreBtn.addEventListener('click', () => {
+    recoveryVisibleCount += RECOVERY_PAGE_SIZE;
+    renderRecoveryList();
+  });
+  recoverySearch.addEventListener('input', () => {
+    recoveryVisibleCount = RECOVERY_PAGE_SIZE;
+    renderRecoveryList();
+  });
+
+  async function loadRecoveryIndex() {
+    recoveryStatus.textContent = 'Читаю записи базы по одной. ZIP-файлы не загружаются в список, чтобы не перегружать память телефона…';
+    recoveryList.replaceChildren();
+    recoveryMoreBtn.style.display = 'none';
+    try {
+      if (!db) await dbReady;
+      const metadata = await new Promise((resolve, reject) => {
+        const rows = [];
+        const tx = db.transaction('archives', 'readonly');
+        const store = tx.objectStore('archives');
+        const req = store.openCursor();
+        req.onsuccess = event => {
+          const cursor = event.target.result;
+          if (!cursor) return;
+          const value = cursor.value || {};
+          rows.push({
+            name: String(value.name || cursor.key || 'Архив без имени'),
+            date: value.date || '',
+            reportId: value.reportId || '',
+            hasZip: Boolean(value.base64),
+            key: cursor.key
+          });
+          cursor.continue();
+        };
+        req.onerror = () => reject(req.error || new Error('Ошибка чтения курсора'));
+        tx.onerror = () => reject(tx.error || new Error('Ошибка транзакции чтения'));
+        tx.onabort = () => reject(tx.error || new Error('Чтение базы прервано'));
+        tx.oncomplete = () => resolve(rows);
+      });
+      metadata.sort((a,b) => new Date(b.date || 0) - new Date(a.date || 0));
+      recoveryRecords = metadata;
+      recoveryVisibleCount = RECOVERY_PAGE_SIZE;
+      recoveryStatus.textContent = 'В базе найдено записей: ' + metadata.length + '. ZIP-данные подгружаются только при нажатии «Скачать ZIP» у конкретного отчёта.';
+      renderRecoveryList();
+    } catch (error) {
+      recoveryStatus.textContent = 'Не удалось прочитать архивы: ' + (error && error.message ? error.message : String(error)) + '. Данные не изменялись. Закройте другие окна приложения и попробуйте ещё раз.';
+    }
+  }
+
+  function renderRecoveryList() {
+    recoveryList.replaceChildren();
+    const query = String(recoverySearch.value || '').trim().toLowerCase();
+    const filtered = recoveryRecords.filter(row =>
+      row.name.toLowerCase().includes(query) || String(row.reportId).toLowerCase().includes(query)
+    );
+    const visible = filtered.slice(0, recoveryVisibleCount);
+    if (!filtered.length) {
+      const empty = document.createElement('div');
+      empty.style.cssText = 'padding:18px;text-align:center;color:#64748b;';
+      empty.textContent = recoveryRecords.length ? 'По этому запросу ничего не найдено.' : 'Записи в хранилище archives не найдены.';
+      recoveryList.appendChild(empty);
+    }
+    visible.forEach(row => {
+      const item = document.createElement('div');
+      item.className = 'archive-item';
+      item.style.alignItems = 'flex-start';
+      const info = document.createElement('div');
+      info.className = 'archive-info';
+      const name = document.createElement('div');
+      name.className = 'archive-name';
+      name.style.whiteSpace = 'normal';
+      name.textContent = row.name;
+      const meta = document.createElement('div');
+      meta.style.cssText = 'font-size:0.75rem;color:#64748b;margin-top:5px;overflow-wrap:anywhere;';
+      const dateText = row.date ? new Date(row.date).toLocaleString('ru-RU') : 'Дата не указана';
+      meta.textContent = dateText + (row.reportId ? ' · ID: ' + row.reportId : '') + (row.hasZip ? ' · ZIP есть' : ' · ZIP-данные отсутствуют');
+      const downloadBtn = document.createElement('button');
+      downloadBtn.type = 'button';
+      downloadBtn.className = 'secondary';
+      downloadBtn.style.cssText = 'width:auto;min-width:94px;padding:10px 12px;font-size:0.82rem;flex-shrink:0;';
+      downloadBtn.textContent = 'Скачать ZIP';
+      downloadBtn.disabled = !row.hasZip;
+      downloadBtn.addEventListener('click', () => recoverOneArchive(row));
+      info.append(name, meta);
+      item.append(info, downloadBtn);
+      recoveryList.appendChild(item);
+    });
+    recoveryMoreBtn.style.display = filtered.length > recoveryVisibleCount ? 'flex' : 'none';
+    recoveryMoreBtn.textContent = 'Показать ещё (' + Math.min(RECOVERY_PAGE_SIZE, filtered.length - recoveryVisibleCount) + ')';
+    if (filtered.length) recoveryStatus.textContent = 'Найдено: ' + filtered.length + ' · Показано: ' + visible.length + '. Для экспорта нажмите кнопку у нужного отчёта.';
+  }
+
+  async function recoverOneArchive(row) {
+    const button = [...recoveryList.querySelectorAll('button')].find(el => el.parentElement.querySelector('.archive-name')?.textContent === row.name);
+    if (button) { button.disabled = true; button.textContent = 'Читаю…'; }
+    try {
+      const record = await idbGet('archives', row.key);
+      if (!record || !record.base64) throw new Error('ZIP-данные отсутствуют в записи');
+      const bytes = base64ToUint8(record.base64);
+      const blob = new Blob([bytes], {type:'application/zip'});
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = record.name || row.name || 'report.zip';
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      recoveryStatus.textContent = 'Скачивание запрошено: ' + (record.name || row.name) + '. Проверьте папку «Файлы» / «Загрузки» или системное окно сохранения.';
+    } catch (error) {
+      recoveryStatus.textContent = 'Не удалось извлечь «' + row.name + '»: ' + (error && error.message ? error.message : String(error)) + '. Остальные архивы доступны для отдельного экспорта.';
+    } finally {
+      if (button) { button.disabled = !row.hasZip; button.textContent = 'Скачать ZIP'; }
+    }
+  }
+
   document.getElementById('backFromArchivesBtn').addEventListener('click', () => { archiveScreen.classList.add('hidden'); formScreen.classList.remove('hidden'); isMultiSelectMode = false; selectedArchives.clear(); multiActionBar.classList.add('hidden'); archiveListContainer.style.paddingBottom = "0px"; setTimeout(scrollToTop, 50); });
 
   document.getElementById('exportAllArchivesBtn').addEventListener('click', () => {
